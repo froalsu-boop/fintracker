@@ -787,6 +787,71 @@ class _ForecastScreenState extends State<ForecastScreen> {
       })));
   }
 }
+class _Fc {
+  final String name, cat, conf, status;
+  final List<DateTime> dates;
+  final double med, gMin, gMax, lastPrice;
+  final double? priceMin, priceMax;
+  final DateTime from, to, lastDate;
+  final int count;
+  _Fc({required this.name, required this.cat, required this.dates, required this.med,
+    required this.gMin, required this.gMax, required this.from, required this.to,
+    required this.lastPrice, this.priceMin, this.priceMax, required this.conf, required this.status, required this.count})
+    : lastDate = dates.last;
+}
 
+class SearchScreen extends StatefulWidget {
+  final int tick;
+  const SearchScreen({super.key, required this.tick});
+  @override State<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends State<SearchScreen> {
+  final qC = TextEditingController();
+  List<Map> results = [];
+  bool searched = false;
+  @override void dispose() { qC.dispose(); super.dispose(); }
+
+  Future<void> search() async {
+    final q = qC.text.trim().toLowerCase();
+    if (q.isEmpty) return;
+    final all = await DB.getAll(type: 'expense');
+    final m = all.where((t) {
+      final d = ((t['description'] as String?) ?? '').toLowerCase();
+      return d.contains(q) || _ForecastScreenState.norm(d).contains(q);
+    }).toList();
+    setState(() { results = m; searched = true; });
+  }
+
+  @override Widget build(BuildContext context) {
+    final fmt = NumberFormat.currency(locale: 'ru_RU', symbol: '₽');
+    final df = DateFormat('d MMMM yyyy', 'ru_RU');
+    double sum = 0; double? mn, mx;
+    for (final t in results) { final a = (t['amount'] as num).toDouble(); sum += a; mn = mn == null || a < mn ? a : mn; mx = mx == null || a > mx ? a : mx; }
+    return SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(16,12,16,100), children: [
+      const Text('Поиск покупок', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)),
+      const SizedBox(height: 6),
+      const Text('Когда и почём вы покупали товар', style: TextStyle(color: Th.muted, fontSize: 13)),
+      const SizedBox(height: 16),
+      TextField(controller: qC, textInputAction: TextInputAction.search, onSubmitted: (_) => search(),
+        decoration: InputDecoration(hintText: 'Например: творог, тироксин', prefixIcon: const Icon(Icons.search),
+          suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward), onPressed: search))),
+      const SizedBox(height: 16),
+      if (searched && results.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(20),
+        child: Text('Ничего не найдено', style: TextStyle(color: Th.muted)))),
+      if (results.isNotEmpty) ...[
+        Card(child: Padding(padding: const EdgeInsets.all(14), child: Text(
+          'Найдено ${results.length} на ${fmt.format(sum)}'
+          '${mn != null && mx != null && mn != mx ? ' • от ${fmt.format(mn)} до ${fmt.format(mx)}' : ''}',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: Th.text)))),
+        const SizedBox(height: 12),
+        ...results.map((tx) => Card(margin: const EdgeInsets.only(bottom: 8), child: ListTile(dense: true,
+          title: Text((tx['description'] as String?) ?? '', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Th.text)),
+          subtitle: Text('${df.format(DateTime.parse(tx['date'] as String))} • ${tx['category']}', style: const TextStyle(color: Th.muted, fontSize: 12)),
+          trailing: Text(fmt.format((tx['amount'] as num).toDouble()), style: const TextStyle(fontWeight: FontWeight.w800, color: Th.text))))),
+      ],
+    ]));
+  }
+}
 class _Fc {
   final String n
