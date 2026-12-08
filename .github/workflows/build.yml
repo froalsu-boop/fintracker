@@ -11,10 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # JDK 21, а не 17: встроенный Lint в AGP 9.3.1 (его ставит Flutter 3.50)
+      # вызывает List.removeLast() — метод из JDK 21. На JDK 17 lintVital падает
+      # с NoSuchMethodError (известный баг AGP 9.3.0/9.3.1, исправлен в 9.3.2).
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - uses: subosito/flutter-action@v2
         with:
@@ -37,6 +40,9 @@ jobs:
             fi
           done
 
+      # Flutter 3.50 включает R8-сжатие в release по умолчанию.
+      # R8 в полном режиме вычищает классы ML Kit (китайский/японский/корейский/
+      # деванагари) и валит сборку. Отключаем сжатие.
       - name: Disable R8 shrinking (ML Kit)
         run: |
           echo "shrink=false" >> android/gradle.properties
