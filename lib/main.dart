@@ -254,7 +254,7 @@ class Th {
     scaffoldBackgroundColor: bg,
     colorScheme: const ColorScheme.dark(
       primary: accent, secondary: green, surface: card, error: red),
-    cardTheme: CardTheme(color: card, elevation: 0,
+    cardTheme: CardTheme(cardColor: card, elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
     appBarTheme: const AppBarTheme(backgroundColor: bg, elevation: 0,
       titleTextStyle: TextStyle(color: text, fontSize: 22, fontWeight: FontWeight.w800)),
