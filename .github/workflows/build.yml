@@ -37,6 +37,10 @@ jobs:
             fi
           done
 
+      - name: Disable R8 shrinking (ML Kit)
+        run: |
+          echo "shrink=false" >> android/gradle.properties
+
       - name: Build APK
         run: |
           flutter pub get
