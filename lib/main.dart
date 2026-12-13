@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:tesseract_ocr/tesseract_ocr.dart';
+import 'package:tesseract_ocr/ocr_engine_config.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:excel/excel.dart';
 import 'package:path_provider/path_provider.dart';
@@ -54,14 +56,18 @@ class DB {
 }
 
 class ExcelExport {
-  static Future<void> exportAndShare({required DateTime start, required DateTime end, required Rect shareOrigin}) async {
-    final txs = await DB.getAll(startDate: start.toIso8601String().substring(0, 10), endDate: end.toIso8601String().substring(0, 10));
+  static Future<void> exportAndShare({required DateTime start, required DateTime end, required Rect shareOrigin, Set<String>? categories}) async {
+    final all = await DB.getAll(startDate: start.toIso8601String().substring(0, 10), endDate: end.toIso8601String().substring(0, 10));
+    final picked = categories == null ? <String>{} : categories;
+    final filtered = picked.isNotEmpty;
+    final txs = filtered ? all.where((t) => t['type'] == 'expense' && picked.contains((t['category'] as String?) ?? 'Прочее')).toList() : all;
     final excel = Excel.createExcel(); const sheet = 'Отчёт'; excel.rename('Sheet1', sheet);
     final headers = ['Дата', 'Тип', 'Категория', 'Описание', 'Сумма, руб'];
     for (int i = 0; i < headers.length; i++) excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0), TextCellValue(headers[i]), cellStyle: CellStyle(bold: true));
     double income = 0, expense = 0;
     for (int r = 0; r < txs.length; r++) { final tx = txs[r]; final row = r + 1; final amt = (tx['amount'] as num).toDouble(); final isIncome = tx['type'] == 'income'; if (isIncome) income += amt; else expense += amt; excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: row), TextCellValue(tx['date'] as String)); excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: row), TextCellValue(isIncome ? 'Доход' : 'Расход')); excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: row), TextCellValue((tx['category'] as String?) ?? '')); excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: row), TextCellValue((tx['description'] as String?) ?? '')); excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: row), DoubleCellValue(amt)); }
-    final tr = txs.length + 2;
+    int tr = txs.length + 2;
+    if (filtered) { excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: tr), TextCellValue('Фильтр: ${picked.join(', ')}'), cellStyle: CellStyle(bold: true)); tr += 2; }
     excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: tr), TextCellValue('ИТОГО РАСХОДЫ'), cellStyle: CellStyle(bold: true));
     excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: tr), DoubleCellValue(expense), cellStyle: CellStyle(bold: true));
     excel.updateCell(sheet, CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: tr + 1), TextCellValue('ИТОГО ДОХОДЫ'), cellStyle: CellStyle(bold: true));
@@ -74,12 +80,13 @@ class ExcelExport {
     excel.updateCell(sheet2, CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: 0), TextCellValue('Покупок'), cellStyle: CellStyle(bold: true));
     excel.updateCell(sheet2, CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: 0), TextCellValue('Сумма, руб'), cellStyle: CellStyle(bold: true));
     for (int i = 0; i < cats.length; i++) { excel.updateCell(sheet2, CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: i + 1), TextCellValue(cats[i])); excel.updateCell(sheet2, CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: i + 1), IntCellValue(cntCat[cats[i]]!)); excel.updateCell(sheet2, CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: i + 1), DoubleCellValue(byCat[cats[i]]!)); }
-    final bytes = excel.save(); if (bytes == null) throw Exception('Ошибка Excel');
+    excel[sheet]..setColumnWidth(0, 12.0)..setColumnWidth(1, 10.0)..setColumnWidth(2, 16.0)..setColumnWidth(3, 42.0)..setColumnWidth(4, 14.0);
+    excel[sheet2]..setColumnWidth(0, 20.0)..setColumnWidth(1, 12.0)..setColumnWidth(2, 14.0);
+    final bytes = excel.save(); if (bytes == null) throw Exception('Не удалось создать файл Excel');
     final dir = await getTemporaryDirectory(); final df = DateFormat('yyyy-MM-dd'); final name = 'fintracker_${df.format(start)}_${df.format(end)}.xlsx'; final file = File(p.join(dir.path, name)); await file.writeAsBytes(bytes, flush: true);
     await SharePlus.instance.share(ShareParams(files: [XFile(file.path, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')], text: 'Отчёт: ${df.format(start)} — ${df.format(end)}', subject: 'Финтрекер', sharePositionOrigin: shareOrigin));
   }
 }
-
 class Cats {
   static const expense = ['Продукты','Кафе','Транспорт','Здоровье','Одежда','ЖКХ','Связь','Развлечения','Красота','Спорт','Образование','Подарки','Питомцы','Хозтовары','Прочее'];
   static const income = ['Зарплата','Аванс','Фриланс','Подработка','Возврат долга','Подарок','Кэшбэк','Проценты','Продажа вещей','Прочий доход'];
@@ -324,7 +331,7 @@ class _DiaryScreenState extends State<DiaryScreen> {
   late Future<List<Map>> data; bool exporting = false;
   @override void initState() { super.initState(); load(); }
   @override void didUpdateWidget(covariant DiaryScreen o) { super.didUpdateWidget(o); if (o.tick != widget.tick) load(); }
-  void load() => data = DB.getAll(type: 'expense');
+  void load() => data = DB.getAll();
   void snack(String t) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t))); }
   void openSettings() {
     showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: Th.card, shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))), builder: (ctx) => SettingsSheet(onDataChanged: () { if (mounted) setState(load); widget.onChanged(); }));
@@ -345,8 +352,10 @@ class _DiaryScreenState extends State<DiaryScreen> {
         SegmentedButton<String>(segments: [ButtonSegment(value: 'expense', label: Text('Расход')), ButtonSegment(value: 'income', label: Text('Доход'))], selected: {type}, onSelectionChanged: (v) => set(() { type = v.first; cat = v.first == 'expense' ? Cats.expense.first : Cats.income.first; })),
         SizedBox(height: 14),
         TextField(controller: amtC, keyboardType: TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: 'Сумма')),
-        SizedBox(height: 12),
-        TextField(controller: descC, decoration: InputDecoration(labelText: 'Что купили')),
+        if (type == 'expense') ...[
+          SizedBox(height: 12),
+          TextField(controller: descC, decoration: InputDecoration(labelText: 'Что купили')),
+        ],
         SizedBox(height: 12),
         DropdownButtonFormField<String>(value: cats.contains(cat) ? cat : cats.first, isExpanded: true, items: cats.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => set(() => cat = v!), decoration: InputDecoration(labelText: 'Категория')),
         SizedBox(height: 12),
@@ -356,11 +365,11 @@ class _DiaryScreenState extends State<DiaryScreen> {
       ]);
     })));
     if (ok == true) {
-      final a = double.tryParse(amtC.text.replaceAll(',', '.').trim());
+      final a = double.tryParse(amtC.text.replaceAll(' ', '').replaceAll(',', '.').trim());
       if (a == null || a <= 0) {
         snack('Сумма должна быть больше нуля');
       } else {
-        await DB.update(id, type: type, amount: a, category: cat, description: descC.text.trim(), date: date);
+        await DB.update(id, type: type, amount: a, category: cat, description: type == 'expense' ? descC.text.trim() : '', date: date);
         setState(load);
         widget.onChanged();
         snack('Изменено ✓');
@@ -371,38 +380,296 @@ class _DiaryScreenState extends State<DiaryScreen> {
   }
   Future<void> exportDialog() async {
     final now = DateTime.now(); DateTime start = DateTime(now.year, now.month, 1), end = DateTime(now.year, now.month + 1, 0); String mode = 'month';
-    final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, set) => AlertDialog(backgroundColor: Th.card, title: Text('Отчёт в Excel', style: TextStyle(color: Th.text)), content: Column(mainAxisSize: MainAxisSize.min, children: [Text('Выберите период:', style: TextStyle(color: Th.muted, fontSize: 13)), SizedBox(height: 12), SegmentedButton<String>(segments: [ButtonSegment(value: 'month', label: Text('Месяц')), ButtonSegment(value: 'year', label: Text('Год')), ButtonSegment(value: 'all', label: Text('Всё'))], selected: {mode}, onSelectionChanged: (v) => set(() { mode = v.first; if (mode == 'month') { start = DateTime(now.year, now.month, 1); end = DateTime(now.year, now.month + 1, 0); } else if (mode == 'year') { start = DateTime(now.year, 1, 1); end = DateTime(now.year, 12, 31); } else { start = DateTime(2020, 1, 1); end = DateTime(2100, 12, 31); } })), SizedBox(height: 14), InkWell(onTap: () async { final range = await showDateRangePicker(context: ctx, firstDate: DateTime(2020), lastDate: DateTime(2100), initialDateRange: DateTimeRange(start: start, end: end)); if (range != null) set(() { start = range.start; end = range.end; mode = 'custom'; }); }, child: Container(padding: EdgeInsets.all(12), decoration: BoxDecoration(color: Th.cardL, borderRadius: BorderRadius.circular(12)), child: Row(children: [Icon(Icons.date_range, color: Th.muted, size: 18), SizedBox(width: 8), Expanded(child: Text('${start.day}.${start.month}.${start.year} — ${end.day}.${end.month}.${end.year}', style: TextStyle(color: Th.text, fontSize: 13))), Text('✎', style: TextStyle(color: Th.muted))]))), SizedBox(height: 8), Text('Нажмите на даты для любого периода', style: TextStyle(color: Th.muted, fontSize: 11))]), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Отмена')), ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Создать'))])));
+    final picked = <String>{};
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, set) => AlertDialog(backgroundColor: Th.card, title: Text('Отчёт в Excel', style: TextStyle(color: Th.text)), content: SizedBox(width: 330, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('Период:', style: TextStyle(color: Th.muted, fontSize: 13)),
+      SizedBox(height: 8),
+      SegmentedButton<String>(segments: [ButtonSegment(value: 'month', label: Text('Месяц')), ButtonSegment(value: 'year', label: Text('Год')), ButtonSegment(value: 'all', label: Text('Всё'))], selected: {mode}, onSelectionChanged: (v) => set(() { mode = v.first; if (mode == 'month') { start = DateTime(now.year, now.month, 1); end = DateTime(now.year, now.month + 1, 0); } else if (mode == 'year') { start = DateTime(now.year, 1, 1); end = DateTime(now.year, 12, 31); } else { start = DateTime(2020, 1, 1); end = DateTime(2100, 12, 31); } })),
+      SizedBox(height: 12),
+      InkWell(onTap: () async { final range = await showDateRangePicker(context: ctx, firstDate: DateTime(2020), lastDate: DateTime(2100), initialDateRange: DateTimeRange(start: start, end: end)); if (range != null) set(() { start = range.start; end = range.end; mode = 'custom'; }); }, child: Container(padding: EdgeInsets.all(12), decoration: BoxDecoration(color: Th.cardL, borderRadius: BorderRadius.circular(12)), child: Row(children: [Icon(Icons.date_range, color: Th.muted, size: 18), SizedBox(width: 8), Expanded(child: Text('${start.day}.${start.month}.${start.year} — ${end.day}.${end.month}.${end.year}', style: TextStyle(color: Th.text, fontSize: 13))), Text('✎', style: TextStyle(color: Th.muted))]))),
+      SizedBox(height: 14),
+      Text('Категории расходов:', style: TextStyle(color: Th.muted, fontSize: 13)),
+      SizedBox(height: 8),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        FilterChip(label: Text('Все', style: TextStyle(fontSize: 12)), selected: picked.isEmpty, onSelected: (_) => set(picked.clear)),
+        ...Cats.expense.map((c) => FilterChip(label: Text(c, style: TextStyle(fontSize: 12)), selected: picked.contains(c), onSelected: (v) => set(() { if (v) { picked.add(c); } else { picked.remove(c); } }))),
+      ]),
+      SizedBox(height: 8),
+      Text(picked.isEmpty ? 'В отчёт попадут все записи за период' : 'В отчёт попадут только расходы: ${picked.join(', ')}', style: TextStyle(color: Th.muted, fontSize: 11)),
+    ]))), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Отмена')), ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Создать'))])));
     if (ok != true || !mounted) return; setState(() => exporting = true);
-    try { final box = context.findRenderObject() as RenderBox?; await ExcelExport.exportAndShare(start: start, end: end, shareOrigin: box != null ? box.localToGlobal(Offset.zero) & box.size : const Rect.fromLTWH(0, 0, 100, 100)); } catch (e) { snack(errText(e)); } finally { if (mounted) setState(() => exporting = false); }
+    try { final box = context.findRenderObject() as RenderBox?; await ExcelExport.exportAndShare(start: start, end: end, categories: picked.isEmpty ? null : picked, shareOrigin: box != null ? box.localToGlobal(Offset.zero) & box.size : const Rect.fromLTWH(0, 0, 100, 100)); } catch (e) { snack(errText(e)); } finally { if (mounted) setState(() => exporting = false); }
   }
-  @override Widget build(BuildContext context) => SafeArea(child: RefreshIndicator(color: Th.accent, onRefresh: () async => setState(load), child: FutureBuilder<List<Map>>(future: data, builder: (c, s) { final items = s.data ?? []; return ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Лента покупок', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 4), Text('Когда • что • сколько', style: TextStyle(color: Th.muted))]), IconButton(style: IconButton.styleFrom(backgroundColor: Th.cardL), onPressed: openSettings, icon: Icon(Icons.settings_outlined, color: Th.text), tooltip: 'Настройки'), SizedBox(width: 8), IconButton.filled(style: IconButton.styleFrom(backgroundColor: Th.accent), onPressed: exporting ? null : exportDialog, icon: exporting ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : Icon(Icons.table_chart_outlined), tooltip: 'Отчёт в Excel')]), SizedBox(height: 16), if (items.isEmpty) ...[SizedBox(height: 40), Icon(Icons.receipt_long_outlined, size: 48, color: Th.muted), SizedBox(height: 16), Text('Пока пусто', textAlign: TextAlign.center, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Th.text)), SizedBox(height: 8), Text('Сфотографируйте первый чек\nво вкладке «Чек»', textAlign: TextAlign.center, style: TextStyle(color: Th.muted))], ..._buildDays(items), if (items.isNotEmpty) Padding(padding: EdgeInsets.only(top: 12), child: Text('Нажатие — изменить • долгое — удалить', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12)))]); })));
+  Widget _money(double v) {
+    final fmt = NumberFormat.currency(locale: 'ru_RU', symbol: '₽', decimalDigits: 0);
+    return Text(fmt.format(v), style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: v >= 0 ? Th.green : Th.red));
+  }
+  Widget _pill(String label, double v, Color c) => Expanded(child: Container(padding: EdgeInsets.symmetric(horizontal: 12, vertical: 9), decoration: BoxDecoration(color: c.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: TextStyle(color: Th.muted, fontSize: 11)), SizedBox(height: 2), Text(NumberFormat.currency(locale: 'ru_RU', symbol: '₽', decimalDigits: 0).format(v), style: TextStyle(color: c, fontWeight: FontWeight.w800, fontSize: 14))])));
+  Widget _balanceCard(double balance, double inc, double exp) => Card(child: Padding(padding: EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    Text('Текущий баланс', style: TextStyle(color: Th.muted, fontSize: 13)),
+    SizedBox(height: 2),
+    _money(balance),
+    SizedBox(height: 12),
+    Row(children: [_pill('Доходы', inc, Th.green), SizedBox(width: 10), _pill('Расходы', exp, Th.red)]),
+  ])));
+  @override Widget build(BuildContext context) => SafeArea(child: RefreshIndicator(color: Th.accent, onRefresh: () async => setState(load), child: FutureBuilder<List<Map>>(future: data, builder: (c, s) { final items = s.data ?? []; double inc = 0, exp = 0; for (final t in items) { final a = (t['amount'] as num).toDouble(); if (t['type'] == 'income') { inc += a; } else { exp += a; } } return ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Лента', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 4), Text('Доходы, расходы и баланс', style: TextStyle(color: Th.muted))]), IconButton(style: IconButton.styleFrom(backgroundColor: Th.cardL), onPressed: openSettings, icon: Icon(Icons.settings_outlined, color: Th.text), tooltip: 'Настройки'), SizedBox(width: 8), IconButton.filled(style: IconButton.styleFrom(backgroundColor: Th.accent), onPressed: exporting ? null : exportDialog, icon: exporting ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : Icon(Icons.table_chart_outlined), tooltip: 'Отчёт в Excel')]), SizedBox(height: 16), _balanceCard(inc - exp, inc, exp), SizedBox(height: 4), if (items.isEmpty) ...[SizedBox(height: 40), Icon(Icons.receipt_long_outlined, size: 48, color: Th.muted), SizedBox(height: 16), Text('Пока пусто', textAlign: TextAlign.center, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Th.text)), SizedBox(height: 8), Text('Добавьте первую запись\nили сфотографируйте чек', textAlign: TextAlign.center, style: TextStyle(color: Th.muted))], ..._buildDays(items), if (items.isNotEmpty) Padding(padding: EdgeInsets.only(top: 12), child: Text('Нажатие — изменить • долгое — удалить', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12)))]); })));
   List<Widget> _buildDays(List<Map> items) {
     final byDay = <String, List<Map>>{}; for (final tx in items) byDay.putIfAbsent(tx['date'] as String, () => []).add(tx);
     final days = byDay.keys.toList()..sort((a,b) => b.compareTo(a)); final fmt = NumberFormat.currency(locale: 'ru_RU', symbol: '₽', decimalDigits: 0);
-    return days.map((day) { final list = byDay[day]!; final dt = DateTime.parse(day); final now = DateTime.now(); final today = DateTime(now.year, now.month, now.day); String title = dt == today ? 'Сегодня' : dt == today.subtract(Duration(days: 1)) ? 'Вчера' : DateFormat('d MMMM, EEEE', 'ru_RU').format(dt); final sum = list.fold<double>(0, (s, t) => s + (t['amount'] as num).toDouble()); return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Padding(padding: EdgeInsets.only(top: 12, bottom: 8), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Th.accent)), Text(fmt.format(sum), style: TextStyle(color: Th.muted, fontSize: 13))])), ...list.map((tx) { final cat = tx['category'] as String; final desc = (tx['description'] as String?) ?? ''; final amt = (tx['amount'] as num).toDouble(); final id = tx['id'] as int; return Card(margin: EdgeInsets.only(bottom: 8), child: ListTile(dense: true, onTap: () => editTx(tx), onLongPress: () async { final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(backgroundColor: Th.card, title: Text('Удалить?', style: TextStyle(color: Th.text)), content: Text('$desc — ${amt.toStringAsFixed(0)} ₽', style: TextStyle(color: Th.muted)), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: Text('Отмена')), TextButton(onPressed: () => Navigator.pop(c, true), child: Text('Удалить', style: TextStyle(color: Th.red)))])); if (ok == true) { await DB.delete(id); setState(load); } }, leading: Container(width: 36, height: 36, decoration: BoxDecoration(color: Cats.color(cat).withOpacity(0.15), borderRadius: BorderRadius.circular(10)), alignment: Alignment.center, child: Text(Cats.icon(cat), style: TextStyle(fontSize: 18))), title: Text(desc.isEmpty ? cat : desc, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: Th.text)), subtitle: Text(cat, style: TextStyle(color: Th.muted, fontSize: 12)), trailing: Text('${amt.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Th.text)))); }), ]); }).toList();
+    return days.map((day) { final list = byDay[day]!; final dt = DateTime.parse(day); final now = DateTime.now(); final today = DateTime(now.year, now.month, now.day); String title = dt == today ? 'Сегодня' : dt == today.subtract(Duration(days: 1)) ? 'Вчера' : DateFormat('d MMMM, EEEE', 'ru_RU').format(dt); double dInc = 0, dExp = 0; for (final t in list) { final a = (t['amount'] as num).toDouble(); if (t['type'] == 'income') { dInc += a; } else { dExp += a; } } return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Padding(padding: EdgeInsets.only(top: 12, bottom: 8), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Th.accent)), Row(children: [if (dInc > 0) Text('+${fmt.format(dInc)}', style: TextStyle(color: Th.green, fontSize: 13, fontWeight: FontWeight.w700)), if (dInc > 0 && dExp > 0) SizedBox(width: 8), if (dExp > 0) Text('−${fmt.format(dExp)}', style: TextStyle(color: Th.muted, fontSize: 13))])])), ...list.map((tx) { final cat = tx['category'] as String; final desc = (tx['description'] as String?) ?? ''; final amt = (tx['amount'] as num).toDouble(); final id = tx['id'] as int; final isInc = tx['type'] == 'income'; final tint = isInc ? Th.green : Cats.color(cat); return Card(margin: EdgeInsets.only(bottom: 8), child: ListTile(dense: true, onTap: () => editTx(tx), onLongPress: () async { final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(backgroundColor: Th.card, title: Text('Удалить?', style: TextStyle(color: Th.text)), content: Text('${desc.isEmpty ? cat : desc} — ${amt.toStringAsFixed(0)} ₽', style: TextStyle(color: Th.muted)), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: Text('Отмена')), TextButton(onPressed: () => Navigator.pop(c, true), child: Text('Удалить', style: TextStyle(color: Th.red)))])); if (ok == true) { await DB.delete(id); setState(load); if (mounted) widget.onChanged(); } }, leading: Container(width: 36, height: 36, decoration: BoxDecoration(color: tint.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(10)), alignment: Alignment.center, child: Text(isInc ? '💰' : Cats.icon(cat), style: TextStyle(fontSize: 18))), title: Text(desc.isEmpty ? cat : desc, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: Th.text)), subtitle: Text(cat, style: TextStyle(color: Th.muted, fontSize: 12)), trailing: Text('${isInc ? '+' : '−'}${amt.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: isInc ? Th.green : Th.text)))); }), ]); }).toList();
   }
 }
-
 class AddScreen extends StatefulWidget { final VoidCallback onSaved; const AddScreen({super.key, required this.onSaved}); @override State<AddScreen> createState() => _AddScreenState(); }
 class _AddScreenState extends State<AddScreen> {
   final amtC = TextEditingController(); final descC = TextEditingController(); String type = 'expense'; String cat = 'Продукты'; DateTime date = DateTime.now(); final speech = SpeechToText(); bool listening = false;
   @override void dispose() { amtC.dispose(); descC.dispose(); speech.stop(); super.dispose(); }
-  Future<void> save() async { final a = double.tryParse(amtC.text.replaceAll(',', '.').trim()); if (a == null || a <= 0) { snack('Введите сумму'); return; } if (descC.text.trim().isEmpty) { snack('Напишите название'); return; } await DB.add(type, a, cat, descC.text.trim(), date, 'manual'); amtC.clear(); descC.clear(); widget.onSaved(); snack('Сохранено ✓'); }
+  Future<void> save() async {
+    final a = double.tryParse(amtC.text.replaceAll(' ', '').replaceAll(',', '.').trim());
+    if (a == null || a <= 0) { snack('Введите сумму'); return; }
+    final desc = type == 'expense' ? descC.text.trim() : '';
+    if (type == 'expense' && desc.isEmpty) { snack('Напишите, что купили'); return; }
+    await DB.add(type, a, cat, desc, date, 'manual');
+    amtC.clear(); descC.clear(); widget.onSaved(); snack('Сохранено ✓');
+  }
   void snack(String t) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t))); }
-  Future<void> voice() async { if (listening) { await speech.stop(); setState(() => listening = false); return; } final ok = await speech.initialize(onError: (e) { snack('Проблема с распознаванием. Проверьте доступ к микрофону.'); setState(() => listening = false); }); if (!ok) { snack('Распознавание недоступно'); return; } setState(() => listening = true); await speech.listen(localeId: 'ru_RU', listenFor: const Duration(seconds: 15), pauseFor: const Duration(seconds: 3), onResult: (r) { final t = r.recognizedWords.toLowerCase(); final m = RegExp(r'(\d[\d\s]*(?:[.,]\d{1,2})?)').firstMatch(t); if (m != null) amtC.text = m.group(1)!.replaceAll(' ', '').replaceAll(',', '.'); var d = t.replaceAll(RegExp(r'\d[\d\s]*(?:[.,]\d{1,2})?'), ' ').replaceAll(RegExp(r'\b(рублей|рубля|руб|потратила|потратил|купила|купил|за|на|доход)\b'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim(); descC.text = d.isEmpty ? r.recognizedWords : d; const inc = ['доход', 'зарплат', 'получила', 'аванс']; if (inc.any(t.contains)) { type = 'income'; cat = 'Зарплата'; } else { type = 'expense'; cat = Cats.classify(descC.text); } setState(() {}); if (r.finalResult && mounted) setState(() => listening = false); }); }
-  @override Widget build(BuildContext context) { final cats = type == 'expense' ? Cats.expense : Cats.income; if (!cats.contains(cat)) cat = cats.first; return SafeArea(child: ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Text('Добавить запись', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 6), Text('Вручную или голосом', style: TextStyle(color: Th.muted)), SizedBox(height: 16), SegmentedButton<String>(segments: [ButtonSegment(value: 'expense', label: Text('Расход'), icon: Icon(Icons.arrow_upward, size: 18)), ButtonSegment(value: 'income', label: Text('Доход'), icon: Icon(Icons.arrow_downward, size: 18))], selected: {type}, onSelectionChanged: (v) => setState(() { type = v.first; cat = type == 'expense' ? 'Продукты' : 'Зарплата'; })), SizedBox(height: 16), TextField(controller: amtC, keyboardType: TextInputType.numberWithOptions(decimal: true), style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Th.text), decoration: InputDecoration(labelText: 'Сумма', hintText: '350', prefixIcon: Icon(Icons.currency_ruble))), SizedBox(height: 14), TextField(controller: descC, decoration: InputDecoration(labelText: 'Что купили', hintText: 'творог, такси'), onChanged: (t) { if (type == 'expense' && t.length >= 3) { final s = Cats.classify(t); if (s != 'Прочее' && s != cat) setState(() => cat = s); } }), SizedBox(height: 14), DropdownButtonFormField<String>(value: cat, isExpanded: true, items: cats.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setState(() => cat = v!), decoration: InputDecoration(labelText: 'Категория')), SizedBox(height: 14), Card(child: ListTile(leading: Icon(Icons.calendar_month, color: Th.text), title: Text('Дата', style: TextStyle(color: Th.text)), subtitle: Text('${date.day}.${date.month}.${date.year}', style: TextStyle(color: Th.muted)), onTap: () async { final pd = await showDatePicker(context: context, initialDate: date, firstDate: DateTime(2020), lastDate: DateTime(2100)); if (pd != null) setState(() => date = pd); })), SizedBox(height: 18), ElevatedButton.icon(onPressed: save, icon: Icon(Icons.save), label: Text('Сохранить')), SizedBox(height: 12), OutlinedButton.icon(onPressed: voice, style: OutlinedButton.styleFrom(side: BorderSide(color: listening ? Th.red : Th.cardL, width: 1.5)), icon: Icon(listening ? Icons.stop_circle : Icons.mic, color: listening ? Th.red : null), label: Text(listening ? 'Говорите… нажмите для остановки' : '🎤 Продиктовать')), SizedBox(height: 8), Text('Пример: «Творог 125» или «Потратила 350 рублей на такси»', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12))])); }
+  void applyVoice(String words) {
+    final low = words.toLowerCase().replaceAll('ё', 'е');
+    final amount = Money.parse(words);
+    final rest = Money.strip(words);
+    const incomeWords = ['доход', 'зарплат', 'получила', 'получил', 'аванс', 'фриланс', 'кэшбэк', 'кешбэк', 'перевод', 'продала', 'продал', 'заработала', 'заработал', 'премия', 'подарили', 'вернули'];
+    final isIncome = incomeWords.any(low.contains);
+    setState(() {
+      type = isIncome ? 'income' : 'expense';
+      if (amount != null && amount > 0) amtC.text = Money.format(amount);
+      if (isIncome) {
+        descC.clear();
+        if (low.contains('аванс')) { cat = 'Аванс'; }
+        else if (low.contains('фриланс') || low.contains('подработ')) { cat = 'Фриланс'; }
+        else if (low.contains('кэшбэк') || low.contains('кешбэк')) { cat = 'Кэшбэк'; }
+        else if (low.contains('подар') || low.contains('подарили')) { cat = 'Подарок'; }
+        else if (low.contains('возврат') || low.contains('вернули')) { cat = 'Возврат долга'; }
+        else if (low.contains('процент')) { cat = 'Проценты'; }
+        else if (low.contains('прода')) { cat = 'Продажа вещей'; }
+        else { cat = 'Зарплата'; }
+      } else {
+        if (rest.isNotEmpty) descC.text = rest;
+        final c = Cats.classify(rest.isEmpty ? low : rest);
+        if (c != 'Прочее') cat = c;
+      }
+    });
+  }
+  Future<void> voice() async {
+    if (listening) { await speech.stop(); setState(() => listening = false); return; }
+    final ok = await speech.initialize(onError: (e) { snack('Проблема с распознаванием. Проверьте доступ к микрофону.'); setState(() => listening = false); });
+    if (!ok) { snack('Распознавание недоступно'); return; }
+    setState(() => listening = true);
+    await speech.listen(localeId: 'ru_RU', listenFor: const Duration(seconds: 15), pauseFor: const Duration(seconds: 3), onResult: (r) {
+      applyVoice(r.recognizedWords);
+      if (r.finalResult && mounted) setState(() => listening = false);
+    });
+  }
+  @override Widget build(BuildContext context) { final cats = type == 'expense' ? Cats.expense : Cats.income; if (!cats.contains(cat)) cat = cats.first; return SafeArea(child: ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Text('Добавить запись', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 6), Text('Вручную или голосом', style: TextStyle(color: Th.muted)), SizedBox(height: 16), SegmentedButton<String>(segments: [ButtonSegment(value: 'expense', label: Text('Расход'), icon: Icon(Icons.arrow_upward, size: 18)), ButtonSegment(value: 'income', label: Text('Доход'), icon: Icon(Icons.arrow_downward, size: 18))], selected: {type}, onSelectionChanged: (v) => setState(() { type = v.first; cat = type == 'expense' ? 'Продукты' : 'Зарплата'; })), SizedBox(height: 16), TextField(controller: amtC, keyboardType: TextInputType.numberWithOptions(decimal: true), style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Th.text), decoration: InputDecoration(labelText: 'Сумма', hintText: '350', prefixIcon: Icon(Icons.currency_ruble))), SizedBox(height: 14), if (type == 'expense') ...[TextField(controller: descC, decoration: InputDecoration(labelText: 'Что купили', hintText: 'творог, такси'), onChanged: (t) { if (t.length >= 3) { final s = Cats.classify(t); if (s != 'Прочее' && s != cat) setState(() => cat = s); } }), SizedBox(height: 14)], DropdownButtonFormField<String>(value: cat, isExpanded: true, items: cats.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => setState(() => cat = v!), decoration: InputDecoration(labelText: 'Категория')), SizedBox(height: 14), Card(child: ListTile(leading: Icon(Icons.calendar_month, color: Th.text), title: Text('Дата', style: TextStyle(color: Th.text)), subtitle: Text('${date.day}.${date.month}.${date.year}', style: TextStyle(color: Th.muted)), onTap: () async { final pd = await showDatePicker(context: context, initialDate: date, firstDate: DateTime(2020), lastDate: DateTime(2100)); if (pd != null) setState(() => date = pd); })), SizedBox(height: 18), ElevatedButton.icon(onPressed: save, icon: Icon(Icons.save), label: Text('Сохранить')), SizedBox(height: 12), OutlinedButton.icon(onPressed: voice, style: OutlinedButton.styleFrom(side: BorderSide(color: listening ? Th.red : Th.cardL, width: 1.5)), icon: Icon(listening ? Icons.stop_circle : Icons.mic, color: listening ? Th.red : null), label: Text(listening ? 'Говорите… нажмите для остановки' : '🎤 Продиктовать')), SizedBox(height: 8), Text(type == 'expense' ? 'Пример: «Такси 1050» или «Потратила 68,99 на творог»' : 'Пример: «Доход зарплата 45000»', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12))])); }
 }
-
 class ReceiptScreen extends StatefulWidget { final VoidCallback onSaved; const ReceiptScreen({super.key, required this.onSaved}); @override State<ReceiptScreen> createState() => _ReceiptScreenState(); }
 class _ReceiptScreenState extends State<ReceiptScreen> {
-  bool loading = false; List<_Item> items = []; List<String> itemCats = []; double total = 0; DateTime rDate = DateTime.now(); String store = '';
-  Future<void> scan(ImageSource src) async { final img = await ImagePicker().pickImage(source: src, imageQuality: 95, maxWidth: 2400); if (img == null) return; setState(() => loading = true); try { final rec = TextRecognizer(script: TextRecognitionScript.latin); final input = InputImage.fromFilePath(img.path); final result = await rec.processImage(input); await rec.close(); final lines = <(String, double)>[]; for (final b in result.blocks) for (final l in b.lines) lines.add((l.text, l.boundingBox.center.dy)); lines.sort((a, b) => a.$2.compareTo(b.$2)); final rows = <(String, double)>[]; for (final l in lines) { if (rows.isNotEmpty && (l.$2 - rows.last.$2).abs() <= 12) rows[rows.length - 1] = ('${rows.last.$1} ${l.$1}', (rows.last.$2 + l.$2) / 2); else rows.add(l); } final parsed = <_Item>[]; double tot = 0; String st = ''; DateTime? dt; String? pending; final money = RegExp(r'(\d+[.,]\d{2})'); final qp = RegExp(r'(\d+[.,]?\d*)\s*[xх×*]\s*(\d+[.,]\d{2})'); const skip = ['итог','ндс','сдача','наличн','безнал','карт','спасибо','кассир','фн','фд','инн','ккт','приход','смена','сайт','www','тел','адрес','чек']; for (final row in rows) { final text = row.$1.trim(); final low = text.toLowerCase(); if (low.isEmpty) continue; if (st.isEmpty && !RegExp(r'\d').hasMatch(text) && text.length >= 3 && !skip.any(low.contains)) st = text; final mTot = RegExp(r'(?:итог|итого)\s*[:=]?\s*(\d[\d\s]*[.,]\d{2})', caseSensitive: false).firstMatch(text); if (mTot != null) { tot = double.parse(mTot.group(1)!.replaceAll(' ', '').replaceAll(',', '.')); pending = null; continue; } if (dt == null) { final md = RegExp(r'(\d{2})[./](\d{2})[./](\d{2,4})').firstMatch(text); if (md != null) { var y = int.parse(md.group(3)!); if (y < 100) y += 2000; dt = DateTime(y, int.parse(md.group(2)!), int.parse(md.group(1)!)); } } if (skip.any(low.contains)) continue; final nums = money.allMatches(text).toList(); if (nums.isEmpty) { if (low.replaceAll(RegExp(r'[^а-яёa-z]'), '').length >= 3) pending = text; continue; } final amt = double.parse(nums.last.group(1)!.replaceAll(',', '.')); var name = text.replaceAll(money, ' ').replaceAll(qp, ' ').replaceAll(RegExp(r'\s+'), ' ').trim(); double q = 1, pr = amt; final mqp = qp.firstMatch(text); if (mqp != null) { q = double.parse(mqp.group(1)!.replaceAll(',', '.')); pr = double.parse(mqp.group(2)!.replaceAll(',', '.')); } if (name.replaceAll(RegExp(r'[^а-яёa-zA-Z]'), '').length < 3 && pending != null) name = pending; pending = null; if (name.replaceAll(RegExp(r'[^а-яёa-zA-Z]'), '').length >= 3 && amt > 0) parsed.add(_Item(name: name, qty: q, price: pr, amount: amt)); } if (tot == 0 && parsed.isNotEmpty) tot = parsed.fold(0, (s, i) => s + i.amount); setState(() { items = parsed; itemCats = parsed.map((i) => Cats.classify(i.name)).toList(); total = tot; store = st; rDate = dt ?? DateTime.now(); }); if (parsed.isEmpty && mounted) snack('Позиции не найдены. Сфотографируйте чек ровнее.'); } catch (e) { snack(errText(e)); } finally { if (mounted) setState(() => loading = false); } }
+  bool loading = false; String? status; List<_Item> items = []; List<String> itemCats = []; double total = 0; DateTime rDate = DateTime.now(); String store = '';
+  Future<void> scan(ImageSource src) async {
+    final img = await ImagePicker().pickImage(source: src, imageQuality: 95, maxWidth: 2400);
+    if (img == null) return;
+    setState(() { loading = true; status = null; });
+    try {
+      final text = await Ocr.read(img.path, onStatus: (s) { if (mounted) setState(() => status = s); });
+      final r = ReceiptParser.parse(text);
+      setState(() { items = r.items; itemCats = r.items.map((i) => Cats.classify(i.name)).toList(); total = r.total; store = r.store; rDate = r.date ?? DateTime.now(); status = null; });
+      if (r.items.isEmpty && mounted) snack('Позиции не найдены. Сфотографируйте чек ровнее и целиком.');
+    } catch (e) { snack(errText(e)); } finally { if (mounted) setState(() => loading = false); }
+  }
   double get itemsSum => items.fold(0, (s, i) => s + i.amount);
   Future<void> edit(int i) async { final it = items[i]; final nc = TextEditingController(text: it.name); final ac = TextEditingController(text: it.amount.toStringAsFixed(2)); String c = itemCats[i]; final ok = await showModalBottomSheet<bool>(context: context, isScrollControlled: true, backgroundColor: Th.card, shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))), builder: (ctx) => Padding(padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 18), child: StatefulBuilder(builder: (ctx, set) => Column(mainAxisSize: MainAxisSize.min, children: [Text('Позиция чека', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Th.text)), SizedBox(height: 16), TextField(controller: nc, decoration: InputDecoration(labelText: 'Название')), SizedBox(height: 12), TextField(controller: ac, keyboardType: TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: 'Сумма')), SizedBox(height: 12), DropdownButtonFormField<String>(value: c, isExpanded: true, items: Cats.expense.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(), onChanged: (v) => set(() => c = v!), decoration: InputDecoration(labelText: 'Категория')), SizedBox(height: 16), ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Сохранить'))])))); if (ok == true) { final a = double.tryParse(ac.text.replaceAll(',', '.')) ?? it.amount; setState(() { it.name = nc.text.trim(); it.amount = a; itemCats[i] = c; }); } nc.dispose(); ac.dispose(); }
   Future<void> saveAll() async { final valid = <MapEntry<_Item, String>>[]; for (int i = 0; i < items.length; i++) if (items[i].amount > 0 && items[i].name.trim().isNotEmpty) valid.add(MapEntry(items[i], itemCats[i])); if (valid.isEmpty) { snack('Нет позиций'); return; } for (final e in valid) await DB.add('expense', e.key.amount, e.value, e.key.name, rDate, 'receipt_photo'); setState(() { items = []; itemCats = []; total = 0; store = ''; }); widget.onSaved(); snack('Сохранено: ${valid.length} позиций ✓'); }
   void snack(String t) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t))); }
-  @override Widget build(BuildContext context) => SafeArea(child: ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Text('Чек по фото', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 6), Text('Фото → позиции автоматически. Работает офлайн.', style: TextStyle(color: Th.muted, fontSize: 13)), SizedBox(height: 16), Row(children: [Expanded(child: ElevatedButton.icon(onPressed: loading ? null : () => scan(ImageSource.camera), icon: Icon(Icons.photo_camera), label: Text('Снять'))), SizedBox(width: 12), Expanded(child: ElevatedButton.icon(onPressed: loading ? null : () => scan(ImageSource.gallery), style: ElevatedButton.styleFrom(backgroundColor: Color(0xFF2563EB)), icon: Icon(Icons.photo_library_outlined), label: Text('Галерея')))]), if (loading) ...[SizedBox(height: 28), Center(child: CircularProgressIndicator(color: Th.accent)), SizedBox(height: 8), Center(child: Text('Читаю чек…', style: TextStyle(color: Th.muted)))], if (items.isNotEmpty) ...[SizedBox(height: 16), Card(child: Padding(padding: EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(store.isEmpty ? 'Чек' : store, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Th.text)), SizedBox(height: 4), InkWell(onTap: () async { final pd = await showDatePicker(context: context, initialDate: rDate, firstDate: DateTime(2020), lastDate: DateTime(2100)); if (pd != null) setState(() => rDate = pd); }, child: Text('${rDate.day}.${rDate.month}.${rDate.year} ✎', style: TextStyle(color: Th.muted))), SizedBox(height: 8), Text('Позиций: ${items.length} • сумма: ${itemsSum.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w700, color: Th.text)), if (total > 0 && (itemsSum - total).abs() > 1) Padding(padding: EdgeInsets.only(top: 6), child: Text('⚠ Разница с итогом: ${(itemsSum - total).abs().toStringAsFixed(2)} ₽', style: TextStyle(color: Th.yellow, fontSize: 13)))]))), SizedBox(height: 12), ...List.generate(items.length, (i) { final it = items[i]; return Card(margin: EdgeInsets.only(bottom: 8), child: ListTile(onTap: () => edit(i), onLongPress: () => setState(() { items.removeAt(i); itemCats.removeAt(i); }), title: Text(it.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, color: Th.text)), subtitle: Text('${itemCats[i]}${it.qty != 1 ? " • ${it.qty}×${it.price.toStringAsFixed(2)}" : ""}', style: TextStyle(color: Th.muted, fontSize: 12)), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text('${it.amount.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w800, color: Th.text)), SizedBox(width: 4), Icon(Icons.edit, size: 16, color: Th.muted)]))); }), SizedBox(height: 12), ElevatedButton.icon(onPressed: saveAll, icon: Icon(Icons.save), label: Text('Сохранить все позиции')), SizedBox(height: 8), Text('Нажатие — исправить • долгое — удалить', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12))]])); }
-class _Item { String name; double qty, price, amount; _Item({required this.name, this.qty = 1, required this.price, required this.amount}); }
+  @override Widget build(BuildContext context) => SafeArea(child: ListView(padding: EdgeInsets.fromLTRB(16,12,16,100), children: [Text('Чек по фото', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Th.text)), SizedBox(height: 6), Text('Распознаёт русский текст. Первый раз скачает словарь ~4 МБ, потом офлайн.', style: TextStyle(color: Th.muted, fontSize: 13)), SizedBox(height: 16), Row(children: [Expanded(child: ElevatedButton.icon(onPressed: loading ? null : () => scan(ImageSource.camera), icon: Icon(Icons.photo_camera), label: Text('Снять'))), SizedBox(width: 12), Expanded(child: ElevatedButton.icon(onPressed: loading ? null : () => scan(ImageSource.gallery), style: ElevatedButton.styleFrom(backgroundColor: Color(0xFF2563EB)), icon: Icon(Icons.photo_library_outlined), label: Text('Галерея')))]), if (loading) ...[SizedBox(height: 28), Center(child: CircularProgressIndicator(color: Th.accent)), SizedBox(height: 8), Center(child: Text(status ?? 'Читаю чек…', textAlign: TextAlign.center, style: TextStyle(color: Th.muted)))], if (items.isNotEmpty) ...[SizedBox(height: 16), Card(child: Padding(padding: EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(store.isEmpty ? 'Чек' : store, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Th.text)), SizedBox(height: 4), InkWell(onTap: () async { final pd = await showDatePicker(context: context, initialDate: rDate, firstDate: DateTime(2020), lastDate: DateTime(2100)); if (pd != null) setState(() => rDate = pd); }, child: Text('${rDate.day}.${rDate.month}.${rDate.year} ✎', style: TextStyle(color: Th.muted))), SizedBox(height: 8), Text('Позиций: ${items.length} • сумма: ${itemsSum.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w700, color: Th.text)), if (total > 0 && (itemsSum - total).abs() > 1) Padding(padding: EdgeInsets.only(top: 6), child: Text('⚠ Сумма позиций отличается от итога чека на ${(itemsSum - total).abs().toStringAsFixed(2)} ₽', style: TextStyle(color: Th.yellow, fontSize: 13)))]))), SizedBox(height: 12), ...List.generate(items.length, (i) { final it = items[i]; return Card(margin: EdgeInsets.only(bottom: 8), child: ListTile(onTap: () => edit(i), onLongPress: () => setState(() { items.removeAt(i); itemCats.removeAt(i); }), title: Text(it.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600, color: Th.text)), subtitle: Text('${itemCats[i]} • ${Money.format(it.qty)} ${it.unit} × ${it.price.toStringAsFixed(2)} ₽', style: TextStyle(color: Th.muted, fontSize: 12)), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text('${it.amount.toStringAsFixed(2)} ₽', style: TextStyle(fontWeight: FontWeight.w800, color: Th.text)), SizedBox(width: 4), Icon(Icons.edit, size: 16, color: Th.muted)]))); }), SizedBox(height: 12), ElevatedButton.icon(onPressed: saveAll, icon: Icon(Icons.save), label: Text('Сохранить все позиции')), SizedBox(height: 8), Text('Нажатие — исправить • долгое — удалить', textAlign: TextAlign.center, style: TextStyle(color: Th.muted, fontSize: 12))]])); }
+class _Item { String name; double qty, price, amount; String unit; _Item({required this.name, this.qty = 1, required this.price, required this.amount, this.unit = 'шт'}); }
+
+class Money {
+  static const _words = <String, int>{'ноль':0,'один':1,'одна':1,'два':2,'две':2,'три':3,'четыре':4,'пять':5,'шесть':6,'семь':7,'восемь':8,'девять':9,'десять':10,'одиннадцать':11,'двенадцать':12,'тринадцать':13,'четырнадцать':14,'пятнадцать':15,'шестнадцать':16,'семнадцать':17,'восемнадцать':18,'девятнадцать':19,'двадцать':20,'тридцать':30,'сорок':40,'пятьдесят':50,'шестьдесят':60,'семьдесят':70,'восемьдесят':80,'девяносто':90,'сто':100,'двести':200,'триста':300,'четыреста':400,'пятьсот':500,'шестьсот':600,'семьсот':700,'восемьсот':800,'девятьсот':900};
+  static bool _isThousands(String w) => w == 'тысяча' || w == 'тысячи' || w == 'тысяч';
+  static const _currency = {'руб','рубль','рубля','рублей','р','коп','копейка','копейки','копеек','₽'};
+  static const _fillers = {'потратила','потратил','купила','купил','заплатила','заплатил','истратила','истратил','стоит','цена','на','за','и','в','с','по','мне','мной','было','это'};
+  static double? parse(String raw) {
+    final t = raw.toLowerCase().replaceAll('ё', 'е').replaceAll('\u00a0', ' ');
+    final kop = RegExp(r'(\d[\d ]*)\s*(?:руб[\u0430-\u044f]*|р\.?|₽)?\s*(?:и\s*)?(\d{1,2})\s*коп').firstMatch(t);
+    if (kop != null) {
+      final main = toNum(kop.group(1)!);
+      final k = int.tryParse(kop.group(2)!);
+      if (main != null && k != null) return main + k / 100;
+    }
+    final re = RegExp(r'\d{1,3}(?:[ ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,3})?');
+    final matches = re.allMatches(t).toList();
+    if (matches.isNotEmpty) {
+      for (final m in matches) {
+        final tail = t.substring(m.end, m.end + 14 > t.length ? t.length : m.end + 14);
+        if (RegExp(r'^\s*(₽|р\b|руб|рубл)').hasMatch(tail)) {
+          final v = toNum(m.group(0)!);
+          if (v != null && v > 0) return v;
+        }
+      }
+      final values = matches.map((m) => toNum(m.group(0)!)).whereType<double>().toList();
+      if (values.isNotEmpty) { values.sort(); return values.last; }
+    }
+    return _byWords(t);
+  }
+  static double? _byWords(String t) {
+    final tokens = t.replaceAll(RegExp(r'[^\u0430-\u044f\s]'), ' ').split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (tokens.isEmpty) return null;
+    int total = 0, cur = 0; bool any = false;
+    for (final w in tokens) {
+      if (_isThousands(w)) { if (cur == 0) cur = 1; total += cur * 1000; cur = 0; any = true; continue; }
+      final v = _words[w];
+      if (v != null) { cur += v; any = true; }
+    }
+    if (!any) return null;
+    return (total + cur).toDouble();
+  }
+  static double? toNum(String s) {
+    var x = s.replaceAll(' ', '').replaceAll('\u00a0', '').replaceAll(',', '.');
+    final parts = x.split('.');
+    if (parts.length == 2) {
+      final frac = parts[1];
+      if (frac.length == 3 && parts[0].length <= 3) return double.tryParse(parts[0] + frac);
+      return double.tryParse('${parts[0]}.$frac');
+    }
+    return double.tryParse(x);
+  }
+  static String strip(String raw) {
+    final tokens = raw.toLowerCase().replaceAll('ё', 'е').replaceAll('\u00a0', ' ').split(RegExp(r'\s+'));
+    final out = <String>[];
+    for (final rawToken in tokens) {
+      final tok = rawToken.replaceAll(RegExp(r'[^а-яa-z0-9.,-]'), '');
+      if (tok.isEmpty) continue;
+      if (RegExp(r'^\d').hasMatch(tok)) continue;
+      if (_words.containsKey(tok) || _isThousands(tok) || _currency.contains(tok) || _fillers.contains(tok)) continue;
+      out.add(tok);
+    }
+    final s = out.join(' ').trim();
+    return s.length > 80 ? s.substring(0, 80) : s;
+  }
+  static String format(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+}
+
+class Ocr {
+  static const _modelUrl = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/master/rus.traineddata';
+  static String? _ready;
+  static Future<String> read(String imagePath, {void Function(String)? onStatus}) async {
+    try {
+      final dir = await _ensureModel(onStatus);
+      final text = await TesseractOcr.extractText(imagePath, config: OCRConfig(language: 'rus', engine: OCREngine.tesseract, tessDataPath: dir, options: {TesseractConfig.pageSegMode: PageSegmentationMode.auto, TesseractConfig.preserveInterwordSpaces: '1'}));
+      if (text.trim().isNotEmpty) return text;
+    } catch (_) {}
+    return _mlKit(imagePath);
+  }
+  static Future<String> _mlKit(String path) async {
+    final rec = TextRecognizer(script: TextRecognitionScript.latin);
+    try { final r = await rec.processImage(InputImage.fromFilePath(path)); return r.text; } finally { await rec.close(); }
+  }
+  static Future<String> _ensureModel(void Function(String)? onStatus) async {
+    if (_ready != null) return _ready!;
+    final base = await getApplicationSupportDirectory();
+    final root = Directory(p.join(base.path, 'ocr'));
+    final td = Directory(p.join(root.path, 'tessdata'));
+    final f = File(p.join(td.path, 'rus.traineddata'));
+    if (await f.exists() && await f.length() > 500000) return _ready = root.path;
+    onStatus?.call('Загружаю русский словарь для распознавания (~4 МБ, только один раз)…');
+    await td.create(recursive: true);
+    final client = HttpClient();
+    try {
+      final req = await client.getUrl(Uri.parse(_modelUrl));
+      final res = await req.close();
+      if (res.statusCode != 200) throw Exception('Не удалось скачать словарь');
+      final tmp = File('${f.path}.part');
+      final sink = tmp.openWrite();
+      await res.pipe(sink);
+      if (await tmp.length() < 500000) throw Exception('Словарь скачался не полностью');
+      await tmp.rename(f.path);
+    } finally { client.close(force: true); }
+    return _ready = root.path;
+  }
+}
+
+class ReceiptData { final List<_Item> items; final double total; final String store; final DateTime? date; const ReceiptData({required this.items, required this.total, required this.store, this.date}); }
+
+class ReceiptParser {
+  static const _skip = ['итог','итого','скидк','начисл','баланс','карт','сумма','цена','кол-во','колво','количест','ндс','сдача','эквайр','оплат','наличн','безнал','кассир','смена','инн','ккт','приход','сайт','www','тел','адрес','магазин','словарь','артикул','состояни','когда','позици','заказ','спасибо','покупку','терминал','чек №','qr','штрих','серийн'];
+  static const _stores = ['магнит','пятерочка','пятёрочка','лента','ашан','перекресток','перекрёсток','дикси','вкусвилл','метро','окей','светофор','самокат','магнолия','верный','табрис','бахетле','fix price','продмаг'];
+  static bool _isSkip(String low) => _skip.any(low.contains);
+  static ReceiptData parse(String raw) {
+    final lines = raw.split('\n').map((e) => e.replaceAll('\u00a0', ' ').replaceAll(RegExp(r'\s+'), ' ').trim()).where((e) => e.isNotEmpty).toList();
+    final items = <_Item>[]; double total = 0; DateTime? date; String pending = '';
+    final money = RegExp(r'\d{1,3}(?:[ ]\d{3})*[.,]\d{2}');
+    final qty = RegExp(r'(\d+(?:[.,]\d+)?)\s*(шт|кг|г|л)\.?', caseSensitive: false);
+    for (final line in lines) {
+      final low = line.toLowerCase().replaceAll('ё', 'е');
+      if (low.length < 2) continue;
+      final mt = RegExp(r'(?:итог|итого|к оплате|всего)[^\d]{0,12}([\d ]+[.,]\d{2})').firstMatch(low);
+      if (mt != null) { final v = Money.toNum(mt.group(1)!); if (v != null) total = v; pending = ''; continue; }
+      if (date == null) { final md = RegExp(r'(\d{2})[./](\d{2})[./](\d{2,4})').firstMatch(line); if (md != null) { var y = int.parse(md.group(3)!); if (y < 100) y += 2000; final d = DateTime(y, int.parse(md.group(2)!), int.parse(md.group(1)!)); if (d.year >= 2015 && d.year <= 2100) date = d; } }
+      if (_isSkip(low)) { pending = ''; continue; }
+      final ms = money.allMatches(line).toList();
+      if (ms.isEmpty) {
+        final n = _clean(line);
+        if (n.isNotEmpty) pending = pending.isEmpty ? n : '$pending $n';
+        continue;
+      }
+      final amount = Money.toNum(ms.last.group(0)!) ?? 0;
+      var name = line;
+      for (final m in ms.reversed) { name = name.replaceRange(m.start, m.end, ' '); }
+      name = name.replaceAll(qty, ' ');
+      name = _clean(name);
+      if (name.length < 3 && pending.isNotEmpty) name = pending;
+      pending = '';
+      if (amount <= 0) continue;
+      if (name.replaceAll(RegExp(r'[^а-яa-z]', caseSensitive: false), '').length < 3) continue;
+      double q = 1; String unit = 'шт';
+      final mq = qty.firstMatch(line);
+      if (mq != null) { final v = Money.toNum(mq.group(1)!); if (v != null && v > 0) q = v; unit = mq.group(2)!.toLowerCase(); }
+      items.add(_Item(name: _tidy(name), qty: q, price: amount, amount: amount, unit: unit));
+    }
+    if (total == 0 && items.isNotEmpty) total = items.fold<double>(0, (s, i) => s + i.amount);
+    return ReceiptData(items: items, total: total, store: _findStore(raw), date: date);
+  }
+  static String _findStore(String raw) {
+    final low = raw.toLowerCase().replaceAll('ё', 'е');
+    for (final s in _stores) { if (low.contains(s)) return _cap(s); }
+    for (final line in raw.split('\n')) {
+      final t = line.trim();
+      if (t.length < 3 || RegExp(r'\d').hasMatch(t)) continue;
+      if (_isSkip(t.toLowerCase())) continue;
+      return _cap(t);
+    }
+    return '';
+  }
+  static String _clean(String s) {
+    final parts = s.replaceAll(RegExp(r'[^\u0430-\u044fa-zA-Z0-9.,%]+'), ' ').split(RegExp(r'\s+'));
+    final out = <String>[];
+    for (final w in parts) {
+      if (w.isEmpty) continue;
+      final core = w.replaceAll(RegExp(r'^[.,%]+|[.,%]+$'), '');
+      if (core.isEmpty) continue;
+      if (RegExp(r'^\d{3,}$').hasMatch(core)) continue;
+      if (RegExp(r'^\d+[.,]\d+$').hasMatch(core)) continue;
+      out.add(w);
+    }
+    var t = out.join(' ').replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    t = t.replaceAll(RegExp(r'^[^\u0430-\u044fa-zA-Z0-9]+|[^\u0430-\u044fa-zA-Z0-9)]+$'), '').trim();
+    return t;
+  }
+  static String _tidy(String s) {
+    final t = _clean(s);
+    if (t.isEmpty) return t;
+    return t[0].toUpperCase() + t.substring(1).toLowerCase();
+  }
+  static String _cap(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+}
 class ForecastScreen extends StatefulWidget { final int tick; const ForecastScreen({super.key, required this.tick}); @override State<ForecastScreen> createState() => _ForecastScreenState(); }
 class _ForecastScreenState extends State<ForecastScreen> {
   late Future<List<_Fc>> data;
